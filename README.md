@@ -72,20 +72,21 @@ curl https://codex.example.com/healthz
 只需 Node.js 20+ 和已登录的 `codex`（无需在 Linux 侧运行 `npm install`）：
 
 ```bash
-# 1) 写入无头配置（~/.codex-bridge/config.json，权限 600）
+# 1) 写入无头配置（~/.codex-bridge/config.json，权限 600；支持 -p 指定 Codex profile）
 node client/cli.mjs init \
   --url https://codex.example.com \
   --token "<AGENT_TOKEN>" \
-  --agent linux-dev
+  --agent linux-dev \
+  -p myprofile
 
-# 2) 方式 A：打开交互终端，手动 /connect
-node client/cli.mjs
+# 2) 方式 A：打开交互终端，手动 /connect（也可临时传 -p <profile> 或 /profile <name> 切换）
+node client/cli.mjs -p myprofile
 # 进入后输入：
 #   /connect linux-dev --cwd ~/work
 #   /connect linux-dev --auto --cwd ~/work
 
 # 3) 方式 B：用 tmux 挂后台常驻，同时保留完整交互界面（推荐）
-tmux new -s codex 'node /path/to/codex-as-mcp/client/cli.mjs --connect linux-dev --auto --cwd ~/work'
+tmux new -s codex 'node /path/to/codex-as-mcp/client/cli.mjs -p myprofile --connect linux-dev --auto --cwd ~/work'
 # 按 Ctrl-b d 切到后台；随时 tmux attach -t codex 回来查看输出、/mode confirm 切人工审批或直接对话
 ```
 

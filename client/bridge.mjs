@@ -36,6 +36,8 @@ export async function loadBridgeConfig(configPath = DEFAULT_CONFIG_PATH, env = p
     url: env.CODEX_BRIDGE_URL ?? '',
     token: env.CODEX_BRIDGE_TOKEN ?? '',
     agent: env.CODEX_BRIDGE_AGENT ?? '',
+    profile: env.CODEX_BRIDGE_PROFILE ?? '',
+    codexHome: env.CODEX_BRIDGE_CODEX_HOME ?? '',
     model: env.CODEX_BRIDGE_MODEL ?? '',
     effort: env.CODEX_BRIDGE_EFFORT ?? '',
     sandbox: env.CODEX_BRIDGE_SANDBOX ?? '',
@@ -59,6 +61,9 @@ export async function loadBridgeConfig(configPath = DEFAULT_CONFIG_PATH, env = p
     url,
     token,
     agent: fromEnv.agent || fromFile.agent || '',
+    profile: fromEnv.profile || fromFile.profile || '',
+    codexHome: fromEnv.codexHome || fromFile.codexHome || '',
+    codexConfig: Array.isArray(fromFile.codexConfig) ? fromFile.codexConfig : [],
     model: fromEnv.model || fromFile.model || '',
     effort: fromEnv.effort || fromFile.effort || '',
     sandbox: fromEnv.sandbox || fromFile.sandbox || '',
@@ -116,7 +121,10 @@ export class CodexBridge {
   constructor({
     root = process.cwd(),
     mode = 'confirm',
-    sandbox = 'workspace-write',
+    sandbox = null,
+    profile = null,
+    codexConfig = [],
+    codexHome = null,
     model = null,
     effort = null,
     configPath = DEFAULT_CONFIG_PATH,
@@ -127,7 +135,10 @@ export class CodexBridge {
   } = {}) {
     this.root = root;
     this.mode = mode; // 'confirm' | 'auto'
-    this.sandbox = sandbox; // 'read-only' | 'workspace-write' | 'danger-full-access'
+    this.sandbox = sandbox; // null (inherit from Codex/profile) | 'read-only' | 'workspace-write' | 'danger-full-access'
+    this.profile = profile || null;
+    this.codexConfig = Array.isArray(codexConfig) ? [...codexConfig] : [];
+    this.codexHome = codexHome || null;
     this.model = model;
     this.effort = effort;
     this.configPath = configPath;
@@ -136,7 +147,9 @@ export class CodexBridge {
     this.threadId = null;
     this.threadCwd = null;
     this.resolvedModel = model;
+    this.resolvedModelProvider = null;
     this.resolvedEffort = effort;
+    this.resolvedSandbox = sandbox;
     this.tokenUsage = null; // { total, last, modelContextWindow }
 
     this.activeTurn = null; // { source, turnId, callId, taskId, resolve, reject, streamedText, finalMessages, commandsRun, filesChanged, lastProgressAt }
@@ -147,6 +160,9 @@ export class CodexBridge {
     this.appServer = new AppServerClient({
       codexBin,
       codexArgs,
+      profile: this.profile,
+      codexConfig: this.codexConfig,
+      codexHome: this.codexHome,
       cwd: root,
       onServerRequest: (method, params) => this.#handleServerRequest(method, params),
     });
@@ -158,7 +174,7 @@ export class CodexBridge {
         cwd: this.root,
         model: this.resolvedModel || this.model || '',
         effort: this.resolvedEffort || this.effort || '',
-        sandbox: this.sandbox,
+        sandbox: this.sandbox || this.resolvedSandbox || 'profile-default',
         mode: this.mode,
       }),
       onCall: (call) => this.#onRemoteCall(call),
@@ -194,8 +210,26 @@ export class CodexBridge {
   }
 
   #bindAppServerEvents() {
-    this.appServer.on('ready', (init) => {
-      this.#emitUi('onLog', `codex app-server ready (${init?.userAgent || 'unknown'})`, 'info');
+    this.appServer.on('info', (message) => {
+      this.#emitUi('onLog', message, 'info');
+    });
+
+    this.appServer.on('ready', (init, effectiveConfig, profileResolution) => {
+      if (effectiveConfig) {
+        if (effectiveConfig.model && !this.resolvedModel) this.resolvedModel = effectiveConfig.model;
+        if (effectiveConfig.model_provider) this.resolvedModelProvider = effectiveConfig.model_provider;
+        if (effectiveConfig.model_reasoning_effort && !this.resolvedEffort) {
+          this.resolvedEffort = effectiveConfig.model_reasoning_effort;
+        }
+        if (effectiveConfig.sandbox_mode) this.resolvedSandbox = effectiveConfig.sandbox_mode;
+      }
+      const details = [init?.userAgent || 'unknown'];
+      if (profileResolution?.name) {
+        details.push(`profile=${profileResolution.name} (${profileResolution.mode})`);
+      }
+      if (this.resolvedModelProvider) details.push(`provider=${this.resolvedModelProvider}`);
+      if (this.resolvedModel) details.push(`model=${this.resolvedModel}`);
+      this.#emitUi('onLog', `codex app-server ready (${details.join(', ')})`, 'info');
     });
 
     this.appServer.on('stderr', (line) => {
@@ -453,10 +487,34 @@ export class CodexBridge {
   }
 
   setSandbox(sandbox) {
+    if (sandbox === null || sandbox === 'default') {
+      this.sandbox = null;
+      return;
+    }
     if (!['read-only', 'workspace-write', 'danger-full-access'].includes(sandbox)) {
-      throw new Error(`sandbox must be read-only | workspace-write | danger-full-access (got ${sandbox})`);
+      throw new Error(`sandbox must be read-only | workspace-write | danger-full-access | default (got ${sandbox})`);
     }
     this.sandbox = sandbox;
+  }
+
+  async setProfile(profile) {
+    const next = !profile || profile === 'default' ? null : String(profile);
+    if (next === this.profile && this.appServer.isRunning) return;
+    if (this.activeTurn) {
+      throw new Error('Codex is busy; finish or interrupt the active turn before switching profile.');
+    }
+    this.profile = next;
+    this.appServer.profile = next;
+    this.resolvedModel = this.model;
+    this.resolvedModelProvider = null;
+    this.resolvedEffort = this.effort;
+    this.resolvedSandbox = this.sandbox;
+    if (this.appServer.isRunning) {
+      await this.appServer.close();
+      this.threadId = null;
+      this.tokenUsage = null;
+      await this.appServer.ensureStarted();
+    }
   }
 
   async ensureThread({ cwd = null, model = null, forceNew = false } = {}) {
@@ -499,12 +557,13 @@ export class CodexBridge {
     if (res?.thread?.id) this.threadId = res.thread.id;
     if (res?.cwd) this.threadCwd = res.cwd;
     if (res?.model) this.resolvedModel = res.model;
+    if (res?.modelProvider) this.resolvedModelProvider = res.modelProvider;
     if (res?.reasoningEffort !== undefined && res.reasoningEffort !== null) {
       this.resolvedEffort = res.reasoningEffort;
     }
   }
 
-  async connect({ name, cwd, mode, sandbox, model, effort, force = false, url, token } = {}) {
+  async connect({ name, cwd, mode, sandbox, profile, codexConfig, codexHome, model, effort, force = false, url, token } = {}) {
     const cfg = url && token ? { url, token, agent: name } : await loadBridgeConfig(this.configPath);
 
     if (cwd) await this.setRoot(cwd);
@@ -512,7 +571,33 @@ export class CodexBridge {
 
     if (mode) this.setMode(mode);
     if (sandbox) this.setSandbox(sandbox);
-    else if (cfg.sandbox) this.setSandbox(cfg.sandbox);
+    else if (cfg.sandbox && !this.sandbox) this.setSandbox(cfg.sandbox);
+
+    const nextProfile = profile ?? this.profile ?? (cfg.profile || null);
+    const nextCodexHome = codexHome ?? this.codexHome ?? (cfg.codexHome || null);
+    const nextCodexConfig = codexConfig?.length
+      ? codexConfig
+      : this.codexConfig.length
+        ? this.codexConfig
+        : cfg.codexConfig || [];
+
+    const appConfigChanged =
+      nextProfile !== this.appServer.profile ||
+      nextCodexHome !== this.appServer.codexHome ||
+      JSON.stringify(nextCodexConfig) !== JSON.stringify(this.appServer.codexConfig);
+
+    this.profile = nextProfile;
+    this.codexHome = nextCodexHome;
+    this.codexConfig = [...nextCodexConfig];
+    this.appServer.profile = nextProfile;
+    this.appServer.codexHome = nextCodexHome;
+    this.appServer.codexConfig = [...nextCodexConfig];
+
+    if (appConfigChanged && this.appServer.isRunning) {
+      await this.appServer.close();
+      this.threadId = null;
+      this.tokenUsage = null;
+    }
 
     if (model) this.model = model;
     else if (cfg.model && !this.model) this.model = cfg.model;
@@ -520,7 +605,7 @@ export class CodexBridge {
     if (effort) this.effort = effort;
     else if (cfg.effort && !this.effort) this.effort = cfg.effort;
 
-    // Warm up codex app-server eagerly so auth/binary issues surface right at /connect.
+    // Warm up codex app-server eagerly so auth/profile/binary issues surface right at /connect.
     await this.appServer.ensureStarted();
 
     const agentName = (name || cfg.agent || defaultAgentName()).toLowerCase();
@@ -530,7 +615,7 @@ export class CodexBridge {
       name: agentName,
       force,
     });
-    return { hello, root: this.root, mode: this.mode, sandbox: this.sandbox, url: cfg.url };
+    return { hello, root: this.root, mode: this.mode, sandbox: this.sandbox || this.resolvedSandbox, profile: this.profile, url: cfg.url };
   }
 
   async disconnect() {
@@ -612,7 +697,7 @@ export class CodexBridge {
         model: model ?? this.model ?? null,
         effort: effort ?? this.effort ?? null,
         approvalPolicy: this.approvalPolicy,
-        sandboxPolicy: sandboxModeToPolicy(this.sandbox, this.root),
+        sandboxPolicy: this.sandbox ? sandboxModeToPolicy(this.sandbox, this.root) : null,
       });
       if (startRes?.turn?.id) active.turnId = startRes.turn.id;
       if (model) this.resolvedModel = model;
@@ -844,9 +929,12 @@ export class CodexBridge {
       pwd: process.cwd(),
       root: this.root,
       threadId: this.threadId,
+      profile: this.profile,
+      profileMode: this.appServer.profileResolution?.mode ?? null,
+      modelProvider: this.resolvedModelProvider,
       model: this.resolvedModel || this.model || null,
       effort: this.resolvedEffort || this.effort || null,
-      sandbox: this.sandbox,
+      sandbox: this.sandbox || this.resolvedSandbox || 'profile-default',
       mode: this.mode,
       codexVersion: this.appServer.userAgent,
       busy: this.isBusy,

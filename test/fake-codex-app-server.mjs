@@ -20,6 +20,45 @@ import readline from 'node:readline';
 
 const send = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`);
 
+// Parse CLI flags so tests can exercise native `-p`, rejected `-p`, ignored `-p`, and `-c key=value`.
+const argv = process.argv.slice(2);
+let cliProfile = null;
+const cliOverrides = {};
+let rejectProfile = false;
+let ignoreProfile = false;
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '--reject-profile') rejectProfile = true;
+  else if (a === '--ignore-profile') ignoreProfile = true;
+  else if ((a === '-p' || a === '--profile') && argv[i + 1]) cliProfile = argv[++i];
+  else if ((a === '-c' || a === '--config') && argv[i + 1]) {
+    const kv = argv[++i];
+    const eq = kv.indexOf('=');
+    if (eq > 0) {
+      const k = kv.slice(0, eq).trim();
+      const raw = kv.slice(eq + 1).trim();
+      let v = raw;
+      try {
+        v = JSON.parse(raw);
+      } catch {
+        if (raw.startsWith("'") && raw.endsWith("'")) v = raw.slice(1, -1);
+      }
+      cliOverrides[k] = v;
+    }
+  }
+}
+
+if (cliProfile && rejectProfile) {
+  process.stderr.write(`error: unexpected argument '-p' found\n`);
+  process.exit(2);
+}
+
+const activeNativeProfile = cliProfile && !ignoreProfile ? cliProfile : null;
+const effectiveModel = cliOverrides.model || (activeNativeProfile ? `model-from-${activeNativeProfile}` : 'gpt-6.2');
+const effectiveProvider = cliOverrides.model_provider || (activeNativeProfile ? `provider-from-${activeNativeProfile}` : 'openai');
+const effectiveEffort = cliOverrides.model_reasoning_effort || 'high';
+const effectiveSandbox = cliOverrides.sandbox_mode || 'workspace-write';
+
 let initialized = false;
 let seq = 0;
 let serverReqId = 9000;
@@ -345,12 +384,39 @@ function handleRequest(msg) {
     return;
   }
 
+  if (method === 'config/read') {
+    const layers = [];
+    if (activeNativeProfile) {
+      layers.push({
+        name: { type: 'user', file: '/tmp/.codex/config.toml', profile: activeNativeProfile },
+        version: '1',
+        config: {},
+        disabledReason: null,
+      });
+    }
+    send({
+      id,
+      result: {
+        config: {
+          model: effectiveModel,
+          model_provider: effectiveProvider,
+          model_reasoning_effort: effectiveEffort,
+          sandbox_mode: effectiveSandbox,
+          ...(activeNativeProfile ? { profile: activeNativeProfile } : {}),
+        },
+        origins: {},
+        layers,
+      },
+    });
+    return;
+  }
+
   if (method === 'thread/start') {
     const th = {
       id: nextId('thr'),
       cwd: params.cwd || process.cwd(),
-      model: params.model || 'gpt-6.2',
-      effort: 'high',
+      model: params.model || effectiveModel,
+      effort: effectiveEffort,
       createdAt: Math.floor(Date.now() / 1000),
       turns: [],
       tokens: 0,
@@ -361,7 +427,7 @@ function handleRequest(msg) {
       result: {
         thread: makeThreadObj(th),
         model: th.model,
-        modelProvider: 'openai',
+        modelProvider: effectiveProvider,
         serviceTier: null,
         disabledPluginIds: [],
         cwd: th.cwd,

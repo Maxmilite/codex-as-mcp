@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import readline from 'node:readline';
+import { loadCodexProfileOverrides } from './codex-profile.mjs';
 
 /**
  * Bidirectional JSONL client for OpenAI Codex CLI `codex app-server --listen stdio://`.
@@ -20,6 +21,9 @@ export class AppServerClient extends EventEmitter {
   constructor({
     codexBin = process.env.CODEX_BIN || 'codex',
     codexArgs = null,
+    profile = null,
+    codexConfig = [],
+    codexHome = null,
     cwd = process.cwd(),
     env = process.env,
     clientName = 'codex-bridge',
@@ -28,7 +32,10 @@ export class AppServerClient extends EventEmitter {
   } = {}) {
     super();
     this.codexBin = codexBin;
-    this.codexArgs = codexArgs ?? ['app-server', '--listen', 'stdio://'];
+    this.customCodexArgs = codexArgs;
+    this.profile = profile || null;
+    this.codexConfig = Array.isArray(codexConfig) ? [...codexConfig] : [];
+    this.codexHome = codexHome || null;
     this.cwd = cwd;
     this.env = env;
     this.clientName = clientName;
@@ -40,6 +47,8 @@ export class AppServerClient extends EventEmitter {
     this.nextId = 1;
     this.pending = new Map();
     this.initInfo = null;
+    this.effectiveConfig = null;
+    this.profileResolution = null; // { name, mode: 'native' | 'cli-overrides', sources? }
     this.starting = null;
     this.closing = false;
     this.stderrTail = [];
@@ -53,22 +62,140 @@ export class AppServerClient extends EventEmitter {
     return this.initInfo?.userAgent ?? null;
   }
 
+  #spawnEnv() {
+    if (!this.codexHome) return this.env;
+    return { ...this.env, CODEX_HOME: this.codexHome };
+  }
+
+  #buildArgs({ useProfileFlag = false, extraOverrides = [] } = {}) {
+    const flags = [];
+    if (useProfileFlag && this.profile) {
+      flags.push('-p', this.profile);
+    }
+    for (const kv of extraOverrides) {
+      flags.push('-c', kv);
+    }
+    for (const kv of this.codexConfig) {
+      flags.push('-c', kv);
+    }
+    if (this.customCodexArgs) {
+      return [...this.customCodexArgs, ...flags];
+    }
+    // Place global -p / -c flags BEFORE `app-server` so clap never drops them.
+    return [...flags, 'app-server', '--listen', 'stdio://'];
+  }
+
   async ensureStarted() {
     if (this.isRunning && this.initInfo) return this.initInfo;
     if (this.starting) return this.starting;
-    this.starting = this.#start().finally(() => {
+    this.starting = this.#startWithProfileHandling().finally(() => {
       this.starting = null;
     });
     return this.starting;
   }
 
-  async #start() {
+  async #startWithProfileHandling() {
+    this.effectiveConfig = null;
+    this.profileResolution = null;
+
+    if (!this.profile) {
+      const init = await this.#spawnAndInitialize(this.#buildArgs());
+      await this.#inspectConfig();
+      this.emit('ready', init, this.effectiveConfig, this.profileResolution);
+      return init;
+    }
+
+    // Attempt 1: pass native `-p <profile>` to Codex CLI.
+    let nativeErr = null;
+    try {
+      const init = await this.#spawnAndInitialize(this.#buildArgs({ useProfileFlag: true }));
+      const cfgRes = await this.#inspectConfig();
+
+      const appliedNatively = this.#didNativeProfileApply(cfgRes, this.profile);
+      if (appliedNatively !== false) {
+        this.profileResolution = { name: this.profile, mode: 'native' };
+        this.emit('ready', init, this.effectiveConfig, this.profileResolution);
+        return init;
+      }
+
+      // `-p` was accepted on CLI without crashing, but app-server silently ignored it.
+      const loaded = await loadCodexProfileOverrides(this.profile, {
+        codexHome: this.codexHome,
+        env: this.#spawnEnv(),
+      });
+      if (!loaded.found || !loaded.cliOverrides.length) {
+        this.profileResolution = { name: this.profile, mode: 'native' };
+        this.emit('ready', init, this.effectiveConfig, this.profileResolution);
+        return init;
+      }
+
+      this.emit(
+        'info',
+        `codex app-server ignored -p "${this.profile}"; restarting with -c overrides from ${loaded.sources.join(', ')}`,
+      );
+      await this.close();
+      const fallbackInit = await this.#spawnAndInitialize(
+        this.#buildArgs({ useProfileFlag: false, extraOverrides: loaded.cliOverrides }),
+      );
+      await this.#inspectConfig();
+      this.profileResolution = { name: this.profile, mode: 'cli-overrides', sources: loaded.sources };
+      this.emit('ready', fallbackInit, this.effectiveConfig, this.profileResolution);
+      return fallbackInit;
+    } catch (err) {
+      nativeErr = err;
+      await this.close().catch(() => {});
+    }
+
+    // Attempt 2: `-p` failed at startup (e.g. clap rejected `-p` for app-server).
+    const loaded = await loadCodexProfileOverrides(this.profile, {
+      codexHome: this.codexHome,
+      env: this.#spawnEnv(),
+    });
+    if (!loaded.found || !loaded.cliOverrides.length) {
+      throw new Error(
+        `Failed to start codex app-server with -p "${this.profile}" (${nativeErr.message}), ` +
+          `and no local profile definition was found in $CODEX_HOME/config.toml ([profiles.${this.profile}]) or $CODEX_HOME/${this.profile}.config.toml.`,
+      );
+    }
+
+    this.emit(
+      'info',
+      `codex app-server rejected -p "${this.profile}"; falling back to -c overrides from ${loaded.sources.join(', ')}`,
+    );
+    const fallbackInit = await this.#spawnAndInitialize(
+      this.#buildArgs({ useProfileFlag: false, extraOverrides: loaded.cliOverrides }),
+    );
+    await this.#inspectConfig();
+    this.profileResolution = { name: this.profile, mode: 'cli-overrides', sources: loaded.sources };
+    this.emit('ready', fallbackInit, this.effectiveConfig, this.profileResolution);
+    return fallbackInit;
+  }
+
+  #didNativeProfileApply(cfgRes, profile) {
+    if (!cfgRes) return null; // config/read unavailable; cannot determine, assume native ok.
+    if (cfgRes.config?.profile === profile) return true;
+    const layers = cfgRes.layers ?? [];
+    if (layers.some((l) => l?.name?.type === 'user' && l?.name?.profile === profile)) return true;
+    return false;
+  }
+
+  async #inspectConfig() {
+    try {
+      const res = await this.request('config/read', { includeLayers: true, cwd: this.cwd }, { timeoutMs: 10_000 });
+      this.effectiveConfig = res?.config ?? null;
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
+  async #spawnAndInitialize(args) {
     this.closing = false;
     this.stderrTail = [];
 
-    const proc = spawn(this.codexBin, this.codexArgs, {
+    const proc = spawn(this.codexBin, args, {
       cwd: this.cwd,
-      env: this.env,
+      env: this.#spawnEnv(),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.proc = proc;
@@ -123,7 +250,6 @@ export class AppServerClient extends EventEmitter {
     const init = await Promise.race([initPromise, spawnErr]);
     this.initInfo = init;
     this.notify('initialized');
-    this.emit('ready', init);
     return init;
   }
 
@@ -361,5 +487,10 @@ export class AppServerClient extends EventEmitter {
   async readAccount() {
     await this.ensureStarted();
     return this.request('account/read', {});
+  }
+
+  async readConfig({ includeLayers = true, cwd = this.cwd } = {}) {
+    await this.ensureStarted();
+    return this.request('config/read', { includeLayers, cwd });
   }
 }

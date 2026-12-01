@@ -24,6 +24,7 @@ const C = {
 const COMMANDS = [
   '/connect',
   '/disconnect',
+  '/profile',
   '/mode',
   '/sandbox',
   '/model',
@@ -68,19 +69,23 @@ function parseWords(str) {
 
 export function parseConnectArgs(argStr) {
   const words = parseWords(argStr);
-  const opts = {};
+  const opts = { codexConfig: [] };
   const positional = [];
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     if (w === '--auto') opts.mode = 'auto';
     else if (w === '--confirm') opts.mode = 'confirm';
     else if (w === '--force') opts.force = true;
+    else if ((w === '-p' || w === '--profile') && words[i + 1]) opts.profile = words[++i];
+    else if ((w === '-c' || w === '--codex-config') && words[i + 1]) opts.codexConfig.push(words[++i]);
+    else if (w === '--codex-home' && words[i + 1]) opts.codexHome = words[++i];
     else if (w === '--cwd' && words[i + 1]) opts.cwd = words[++i];
     else if (w === '--sandbox' && words[i + 1]) opts.sandbox = words[++i];
     else if (w === '--model' && words[i + 1]) opts.model = words[++i];
     else if (w === '--effort' && words[i + 1]) opts.effort = words[++i];
-    else if (!w.startsWith('--')) positional.push(w);
+    else if (!w.startsWith('-')) positional.push(w);
   }
+  if (!opts.codexConfig.length) delete opts.codexConfig;
   if (positional[0]) opts.name = positional[0];
   return opts;
 }
@@ -413,6 +418,17 @@ export class TerminalUI {
         await this.bridge.disconnect();
         break;
       }
+      case '/profile': {
+        if (!rest) {
+          const cur = this.bridge.profile || '(default)';
+          const mode = this.bridge.appServer.profileResolution?.mode;
+          this.log(`Current Codex profile: ${cur}${mode ? ` (${mode})` : ''} (use /profile <name> or /profile default)`, 'info');
+          return;
+        }
+        await this.bridge.setProfile(rest);
+        this.log(`Codex profile set to ${this.bridge.profile || '(default)'}.`, 'info');
+        break;
+      }
       case '/mode': {
         if (!rest) {
           this.log(`Current mode: ${this.bridge.mode} (use /mode auto or /mode confirm)`, 'info');
@@ -424,11 +440,14 @@ export class TerminalUI {
       }
       case '/sandbox': {
         if (!rest) {
-          this.log(`Current sandbox: ${this.bridge.sandbox} (read-only | workspace-write | danger-full-access)`, 'info');
+          this.log(
+            `Current sandbox: ${this.bridge.sandbox || `${this.bridge.resolvedSandbox || 'profile-default'} (inherited)`} (read-only | workspace-write | danger-full-access | default)`,
+            'info',
+          );
           return;
         }
         this.bridge.setSandbox(rest);
-        this.log(`Sandbox set to ${this.bridge.sandbox}.`, 'info');
+        this.log(`Sandbox set to ${this.bridge.sandbox || 'default (inherit from profile)'}.`, 'info');
         break;
       }
       case '/model': {
@@ -461,8 +480,9 @@ export class TerminalUI {
             `  relay      ${s.keepalive.status}${s.keepalive.name ? ` (${s.keepalive.name} → ${s.keepalive.url})` : ''}`,
             `  keepalive  reconnects=${s.keepalive.reconnects}, failures=${s.keepalive.consecutiveFailures}, pendingReplies=${s.keepalive.pendingReplies}`,
             `  root       ${s.root}`,
+            ...(s.profile ? [`  profile    ${s.profile}${s.profileMode ? ` (${s.profileMode})` : ''}`] : []),
             `  thread     ${s.threadId || '(none yet)'}`,
-            `  model      ${s.model || '(default)'}${s.effort ? ` (effort=${s.effort})` : ''}`,
+            `  model      ${s.model || '(default)'}${s.modelProvider ? ` [${s.modelProvider}]` : ''}${s.effort ? ` (effort=${s.effort})` : ''}`,
             `  policy     mode=${s.mode}, sandbox=${s.sandbox}`,
             `  context    ${ctx}`,
             `  busy       ${s.busy ? `yes (${s.activeTurnSource || 'working'})` : 'no'}`,
@@ -525,7 +545,7 @@ export class TerminalUI {
         try {
           const cfg = await loadBridgeConfig(this.bridge.configPath);
           this.println(
-            `Config (${this.bridge.configPath}):\n  url:   ${cfg.url}\n  token: ${cfg.token.slice(0, 6)}…(${cfg.token.length} chars)\n  agent: ${cfg.agent || '(hostname)'}`,
+            `Config (${this.bridge.configPath}):\n  url:     ${cfg.url}\n  token:   ${cfg.token.slice(0, 6)}…(${cfg.token.length} chars)\n  agent:   ${cfg.agent || '(hostname)'}\n  profile: ${cfg.profile || '(default)'}`,
           );
         } catch (err) {
           this.log(err.message, 'warn');
@@ -537,10 +557,11 @@ export class TerminalUI {
         this.println(
           [
             `${C.bold}Commands:${C.reset}`,
-            '  /connect [name] [--auto|--confirm] [--cwd DIR] [--sandbox MODE] [--model M] [--effort E] [--force]',
+            '  /connect [name] [-p PROFILE] [--auto|--confirm] [--cwd DIR] [--sandbox MODE] [--model M] [--effort E] [--force]',
             '  /disconnect                      Detach from relay (keeps Codex thread alive locally)',
+            '  /profile [name|default]          Switch Codex config profile (like `codex -p <name>`)',
             '  /mode [auto|confirm]             Toggle approval confirmation gate live',
-            '  /sandbox [mode]                  read-only | workspace-write | danger-full-access',
+            '  /sandbox [mode|default]          read-only | workspace-write | danger-full-access | default',
             '  /model [name|default]            Set model override for subsequent turns',
             '  /effort [level|default]          Set reasoning effort (low|medium|high|xhigh)',
             '  /status                          Show relay keepalive, thread, model, and context usage',

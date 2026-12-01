@@ -7,14 +7,17 @@ function printHelp() {
 
 Usage:
   codex-bridge [options]
-  codex-bridge init --url <https://...> --token <AGENT_TOKEN> [--agent <name>]
+  codex-bridge init --url <https://...> --token <AGENT_TOKEN> [--agent <name>] [-p <profile>]
 
 Options:
+  -p, --profile <name>    Codex config profile (same as \`codex -p <name>\`, e.g. -p work)
+  -c, --codex-config <kv> Extra Codex config override (repeatable, passed as \`codex -c key=value\`)
+  --codex-home <dir>      Override CODEX_HOME directory for the spawned Codex process
   --connect [name]        Connect to the relay immediately on startup
   --auto                  Approve tool calls automatically (recommended for unattended tmux)
   --confirm               Require terminal y/n confirmation for mutating actions (default)
   --cwd <dir>             Confine workspace root to <dir> (default: current directory)
-  --sandbox <mode>        read-only | workspace-write | danger-full-access (default: workspace-write)
+  --sandbox <mode>        read-only | workspace-write | danger-full-access (default: inherit from Codex/profile)
   --model <model>         Model override for Codex turns
   --effort <level>        Reasoning effort override (e.g. low, medium, high, xhigh)
   --force                 Take over an existing agent name on startup
@@ -24,21 +27,24 @@ Options:
   -h, --help              Show this help message
 
 Examples:
-  codex-bridge init --url https://codex.example.com --token <AGENT_TOKEN> --agent linux-dev
-  codex-bridge                                         # interactive terminal; run /connect inside
-  tmux new -s codex 'codex-bridge --connect linux-dev --auto --cwd ~/work'
+  codex-bridge init --url https://codex.example.com --token <AGENT_TOKEN> --agent linux-dev -p work
+  codex-bridge -p work                                 # interactive terminal; run /connect inside
+  tmux new -s codex 'codex-bridge -p work --connect linux-dev --auto --cwd ~/work'
 `);
 }
 
 function parseCli(argv) {
   const args = argv.slice(2);
   if (args[0] === 'init') {
-    const out = { subcommand: 'init', configPath: DEFAULT_CONFIG_PATH };
+    const out = { subcommand: 'init', configPath: DEFAULT_CONFIG_PATH, codexConfig: [] };
     for (let i = 1; i < args.length; i++) {
       const a = args[i];
       if (a === '--url' && args[i + 1]) out.url = args[++i].replace(/\/$/, '');
       else if (a === '--token' && args[i + 1]) out.token = args[++i];
       else if (a === '--agent' && args[i + 1]) out.agent = args[++i];
+      else if ((a === '-p' || a === '--profile') && args[i + 1]) out.profile = args[++i];
+      else if ((a === '-c' || a === '--codex-config') && args[i + 1]) out.codexConfig.push(args[++i]);
+      else if (a === '--codex-home' && args[i + 1]) out.codexHome = args[++i];
       else if (a === '--model' && args[i + 1]) out.model = args[++i];
       else if (a === '--effort' && args[i + 1]) out.effort = args[++i];
       else if (a === '--sandbox' && args[i + 1]) out.sandbox = args[++i];
@@ -52,7 +58,7 @@ function parseCli(argv) {
     subcommand: 'run',
     headless: false,
     autoConnect: false,
-    connectOpts: {},
+    connectOpts: { codexConfig: [] },
     configPath: DEFAULT_CONFIG_PATH,
     codexBin: process.env.CODEX_BIN || 'codex',
   };
@@ -69,6 +75,9 @@ function parseCli(argv) {
     } else if (a === '--auto') out.connectOpts.mode = 'auto';
     else if (a === '--confirm') out.connectOpts.mode = 'confirm';
     else if (a === '--force') out.connectOpts.force = true;
+    else if ((a === '-p' || a === '--profile') && args[i + 1]) out.connectOpts.profile = args[++i];
+    else if ((a === '-c' || a === '--codex-config') && args[i + 1]) out.connectOpts.codexConfig.push(args[++i]);
+    else if (a === '--codex-home' && args[i + 1]) out.connectOpts.codexHome = args[++i];
     else if (a === '--cwd' && args[i + 1]) out.connectOpts.cwd = args[++i];
     else if (a === '--sandbox' && args[i + 1]) out.connectOpts.sandbox = args[++i];
     else if (a === '--model' && args[i + 1]) out.connectOpts.model = args[++i];
@@ -88,13 +97,16 @@ async function main() {
 
   if (cli.subcommand === 'init') {
     if (!cli.url || !cli.token) {
-      console.error('Usage: codex-bridge init --url <https://...> --token <AGENT_TOKEN> [--agent <name>]');
+      console.error('Usage: codex-bridge init --url <https://...> --token <AGENT_TOKEN> [--agent <name>] [-p <profile>]');
       process.exit(1);
     }
     const payload = {
       url: cli.url,
       token: cli.token,
       ...(cli.agent ? { agent: cli.agent } : {}),
+      ...(cli.profile ? { profile: cli.profile } : {}),
+      ...(cli.codexHome ? { codexHome: cli.codexHome } : {}),
+      ...(cli.codexConfig?.length ? { codexConfig: cli.codexConfig } : {}),
       ...(cli.model ? { model: cli.model } : {}),
       ...(cli.effort ? { effort: cli.effort } : {}),
       ...(cli.sandbox ? { sandbox: cli.sandbox } : {}),
@@ -107,7 +119,10 @@ async function main() {
   const bridge = new CodexBridge({
     root: cli.connectOpts.cwd || process.cwd(),
     mode: cli.connectOpts.mode || 'confirm',
-    sandbox: cli.connectOpts.sandbox || 'workspace-write',
+    sandbox: cli.connectOpts.sandbox || null,
+    profile: cli.connectOpts.profile || null,
+    codexConfig: cli.connectOpts.codexConfig || [],
+    codexHome: cli.connectOpts.codexHome || null,
     model: cli.connectOpts.model || null,
     effort: cli.connectOpts.effort || null,
     configPath: cli.configPath,

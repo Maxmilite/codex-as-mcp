@@ -278,8 +278,13 @@ export function registerTools(server, { hub, config, log = () => {} }) {
       if (live) {
         rows.push(`  root       ${live.root}`);
         if (live.pwd && live.pwd !== live.root) rows.push(`  pwd        ${live.pwd}`);
+        if (live.profile) rows.push(`  profile    ${live.profile}${live.profileMode ? ` (${live.profileMode})` : ''}`);
         rows.push(`  thread     ${live.threadId ?? '(none — starts on first ask)'}`);
-        rows.push(`  model      ${live.model ?? targetInfo.model ?? '?'}${live.effort ? ` (effort: ${live.effort})` : ''}`);
+        rows.push(
+          `  model      ${live.model ?? targetInfo.model ?? '?'}` +
+            `${live.modelProvider ? ` [${live.modelProvider}]` : ''}` +
+            `${live.effort ? ` (effort: ${live.effort})` : ''}`,
+        );
         rows.push(`  policy     mode=${live.mode}, sandbox=${live.sandbox ?? '?'}`);
 
         const c = live.context;
