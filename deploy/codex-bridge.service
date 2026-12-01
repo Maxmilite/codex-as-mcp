@@ -1,0 +1,33 @@
+[Unit]
+Description=codex-bridge relay (MCP server driving remote Codex app-server agents)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=codex-bridge
+Group=codex-bridge
+WorkingDirectory=/opt/codex-bridge
+EnvironmentFile=/etc/codex-bridge/codex-bridge.env
+ExecStart=/usr/bin/node /opt/codex-bridge/server/index.mjs
+Restart=always
+RestartSec=3
+UMask=0077
+
+StateDirectory=codex-bridge
+RuntimeDirectory=codex-bridge
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/codex-bridge
+
+[Install]
+WantedBy=multi-user.target
