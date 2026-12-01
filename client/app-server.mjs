@@ -51,6 +51,7 @@ export class AppServerClient extends EventEmitter {
     this.profileResolution = null; // { name, mode: 'native' | 'cli-overrides', sources? }
     this.starting = null;
     this.closing = false;
+    this.probing = false;
     this.stderrTail = [];
   }
 
@@ -105,14 +106,18 @@ export class AppServerClient extends EventEmitter {
       return init;
     }
 
-    // Attempt 1: pass native `-p <profile>` to Codex CLI.
+    // Attempt 1: pass native `-p <profile>` to Codex CLI (silently probed so
+    // an expected rejection on Codex versions that disallow `-p` on app-server
+    // doesn't print a scary unexpected-exit error before falling back).
     let nativeErr = null;
+    this.probing = true;
     try {
       const init = await this.#spawnAndInitialize(this.#buildArgs({ useProfileFlag: true }));
       const cfgRes = await this.#inspectConfig();
 
       const appliedNatively = this.#didNativeProfileApply(cfgRes, this.profile);
       if (appliedNatively !== false) {
+        this.probing = false;
         this.profileResolution = { name: this.profile, mode: 'native' };
         this.emit('ready', init, this.effectiveConfig, this.profileResolution);
         return init;
@@ -124,6 +129,7 @@ export class AppServerClient extends EventEmitter {
         env: this.#spawnEnv(),
       });
       if (!loaded.found || !loaded.cliOverrides.length) {
+        this.probing = false;
         this.profileResolution = { name: this.profile, mode: 'native' };
         this.emit('ready', init, this.effectiveConfig, this.profileResolution);
         return init;
@@ -134,6 +140,7 @@ export class AppServerClient extends EventEmitter {
         `codex app-server ignored -p "${this.profile}"; restarting with -c overrides from ${loaded.sources.join(', ')}`,
       );
       await this.close();
+      this.probing = false;
       const fallbackInit = await this.#spawnAndInitialize(
         this.#buildArgs({ useProfileFlag: false, extraOverrides: loaded.cliOverrides }),
       );
@@ -144,6 +151,7 @@ export class AppServerClient extends EventEmitter {
     } catch (err) {
       nativeErr = err;
       await this.close().catch(() => {});
+      this.probing = false;
     }
 
     // Attempt 2: `-p` failed at startup (e.g. clap rejected `-p` for app-server).
@@ -219,7 +227,7 @@ export class AppServerClient extends EventEmitter {
     this.rl.on('line', (line) => this.#handleLine(line));
 
     proc.on('exit', (code, signal) => {
-      const wasExpected = this.closing;
+      const wasExpected = this.closing || this.probing;
       const tail = this.stderrTail.slice(-5).join(' | ');
       const reason = `codex app-server exited (code=${code}, signal=${signal})${tail ? `: ${tail}` : ''}`;
       this.proc = null;

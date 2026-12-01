@@ -79,11 +79,12 @@ export function parseConnectArgs(argStr) {
     else if ((w === '-p' || w === '--profile') && words[i + 1]) opts.profile = words[++i];
     else if ((w === '-c' || w === '--codex-config') && words[i + 1]) opts.codexConfig.push(words[++i]);
     else if (w === '--codex-home' && words[i + 1]) opts.codexHome = words[++i];
-    else if (w === '--cwd' && words[i + 1]) opts.cwd = words[++i];
+    else if ((w === '--cwd' || w === '-cwd') && words[i + 1]) opts.cwd = words[++i];
     else if (w === '--sandbox' && words[i + 1]) opts.sandbox = words[++i];
     else if (w === '--model' && words[i + 1]) opts.model = words[++i];
     else if (w === '--effort' && words[i + 1]) opts.effort = words[++i];
-    else if (!w.startsWith('-')) positional.push(w);
+    else if (w.startsWith('-')) throw new Error(`Unknown /connect flag "${w}". Run /help to see valid flags.`);
+    else positional.push(w);
   }
   if (!opts.codexConfig.length) delete opts.codexConfig;
   if (positional[0]) opts.name = positional[0];

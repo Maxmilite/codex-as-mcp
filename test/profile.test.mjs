@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { loadCodexProfileOverrides } from '../client/codex-profile.mjs';
+import { expandHome, loadCodexProfileOverrides } from '../client/codex-profile.mjs';
 import { AppServerClient } from '../client/app-server.mjs';
+import { parseConnectArgs } from '../client/tui.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const FAKE_CODEX = path.join(ROOT, 'test', 'fake-codex-app-server.mjs');
@@ -104,4 +105,63 @@ sandbox_mode = "danger-full-access"
   assert.equal(ignoreClient.profileResolution?.mode, 'cli-overrides');
   assert.equal(ignoreClient.effectiveConfig?.model, 'gpt-work-custom');
   assert.equal(ignoreClient.effectiveConfig?.model_provider, 'work_internal');
+});
+
+test('loadCodexProfileOverrides serializes tables with dotted/slashed keys as inline tables', async (t) => {
+  const codexHome = await mkdtemp(path.join(tmpdir(), 'codex-home-'));
+  t.after(() => rm(codexHome, { recursive: true, force: true }));
+
+  await writeFile(
+    path.join(codexHome, 'work.config.toml'),
+    `
+model = "gpt-6.2"
+developer_instructions = """
+Be concise.
+No defensive fluff.
+"""
+
+[tui]
+notifications = true
+
+[tui.model_availability_nux]
+"gpt-6.2" = 1
+"gpt-5.4-codex" = 2
+
+[projects."/home/user/neural-splatting"]
+trust_level = "trusted"
+`,
+  );
+
+  const loaded = await loadCodexProfileOverrides('work', { codexHome });
+  assert.equal(loaded.found, true);
+  assert.ok(loaded.cliOverrides.includes('model="gpt-6.2"'));
+  assert.ok(loaded.cliOverrides.includes('tui.notifications=true'));
+  assert.ok(
+    loaded.cliOverrides.includes('tui.model_availability_nux={ "gpt-6.2" = 1, "gpt-5.4-codex" = 2 }'),
+    `unexpected overrides: ${JSON.stringify(loaded.cliOverrides)}`,
+  );
+  assert.ok(
+    loaded.cliOverrides.includes('projects={ "/home/user/neural-splatting" = { trust_level = "trusted" } }'),
+    `unexpected overrides: ${JSON.stringify(loaded.cliOverrides)}`,
+  );
+  assert.ok(
+    loaded.cliOverrides.includes('developer_instructions="Be concise.\\nNo defensive fluff.\\n"'),
+    `unexpected overrides: ${JSON.stringify(loaded.cliOverrides)}`,
+  );
+  // Ensure NO override LHS ever contains quotes or slashes
+  for (const kv of loaded.cliOverrides) {
+    const lhs = kv.slice(0, kv.indexOf('='));
+    assert.match(lhs, /^[A-Za-z0-9_.-]+$/, `LHS must contain bare segments only, got: ${lhs}`);
+  }
+});
+
+test('expandHome and parseConnectArgs handle ~/ paths and -cwd alias', () => {
+  assert.equal(expandHome('~/neural-splatting'), path.join(homedir(), 'neural-splatting'));
+  assert.equal(expandHome('~'), homedir());
+  assert.deepEqual(parseConnectArgs('dev --auto -cwd ~/neural-splatting'), {
+    name: 'dev',
+    mode: 'auto',
+    cwd: '~/neural-splatting',
+  });
+  assert.throws(() => parseConnectArgs('dev --bogus-flag'), /Unknown \/connect flag/);
 });

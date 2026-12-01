@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { CodexBridge, DEFAULT_CONFIG_PATH, saveBridgeConfig } from './bridge.mjs';
+import { expandHome } from './codex-profile.mjs';
 import { TerminalUI } from './tui.mjs';
 
 function printHelp() {
@@ -44,11 +45,11 @@ function parseCli(argv) {
       else if (a === '--agent' && args[i + 1]) out.agent = args[++i];
       else if ((a === '-p' || a === '--profile') && args[i + 1]) out.profile = args[++i];
       else if ((a === '-c' || a === '--codex-config') && args[i + 1]) out.codexConfig.push(args[++i]);
-      else if (a === '--codex-home' && args[i + 1]) out.codexHome = args[++i];
+      else if (a === '--codex-home' && args[i + 1]) out.codexHome = expandHome(args[++i]);
       else if (a === '--model' && args[i + 1]) out.model = args[++i];
       else if (a === '--effort' && args[i + 1]) out.effort = args[++i];
       else if (a === '--sandbox' && args[i + 1]) out.sandbox = args[++i];
-      else if (a === '--config' && args[i + 1]) out.configPath = args[++i];
+      else if (a === '--config' && args[i + 1]) out.configPath = expandHome(args[++i]);
       else if (a === '-h' || a === '--help') out.help = true;
     }
     return out;
@@ -77,12 +78,12 @@ function parseCli(argv) {
     else if (a === '--force') out.connectOpts.force = true;
     else if ((a === '-p' || a === '--profile') && args[i + 1]) out.connectOpts.profile = args[++i];
     else if ((a === '-c' || a === '--codex-config') && args[i + 1]) out.connectOpts.codexConfig.push(args[++i]);
-    else if (a === '--codex-home' && args[i + 1]) out.connectOpts.codexHome = args[++i];
-    else if (a === '--cwd' && args[i + 1]) out.connectOpts.cwd = args[++i];
+    else if (a === '--codex-home' && args[i + 1]) out.connectOpts.codexHome = expandHome(args[++i]);
+    else if ((a === '--cwd' || a === '-cwd') && args[i + 1]) out.connectOpts.cwd = expandHome(args[++i]);
     else if (a === '--sandbox' && args[i + 1]) out.connectOpts.sandbox = args[++i];
     else if (a === '--model' && args[i + 1]) out.connectOpts.model = args[++i];
     else if (a === '--effort' && args[i + 1]) out.connectOpts.effort = args[++i];
-    else if (a === '--config' && args[i + 1]) out.configPath = args[++i];
+    else if (a === '--config' && args[i + 1]) out.configPath = expandHome(args[++i]);
     else if (a === '--codex-bin' && args[i + 1]) out.codexBin = args[++i];
   }
   return out;

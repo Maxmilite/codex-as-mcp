@@ -2,6 +2,7 @@ import { chmod, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promi
 import { homedir, hostname } from 'node:os';
 import path from 'node:path';
 import { AppServerClient } from './app-server.mjs';
+import { expandHome } from './codex-profile.mjs';
 import { RelayClient } from './relay.mjs';
 import { resolveInside, runEdit, runExec, runRead, runWrite } from './workspace.mjs';
 
@@ -469,7 +470,7 @@ export class CodexBridge {
   // -- lifecycle & commands -------------------------------------------------
 
   async setRoot(dir) {
-    const resolved = await realpath(path.resolve(dir));
+    const resolved = await realpath(path.resolve(expandHome(dir)));
     if (!(await stat(resolved)).isDirectory()) {
       throw new Error(`${dir} is not a directory`);
     }
